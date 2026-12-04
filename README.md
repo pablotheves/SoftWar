@@ -64,10 +64,13 @@ SoftWAR/
 ├── index.html          # Estrutura da página e carregamento dos scripts
 ├── style.css           # Estilização do layout e paleta terminal
 ├── README.md           # Documentação do projeto
+├── supabase-setup.sql  # Tabela e regras do ranking online (Supabase)
 ├── assets/             # Sprites em pixel art e recursos gráficos
 └── js/
     ├── config.js       # Parâmetros centralizados (velocidades, metas, cores)
     ├── input.js        # Captura de teclado e escala proporcional do mouse
+    ├── online-config.js # URL e chave anon do Supabase (placeholders)
+    ├── online.js       # Envio e busca do ranking online (fetch, timeout de 4 s)
     ├── core.js         # Game Loop (deltaTime), física, colisões, fases e ranking
     └── renderer.js     # Renderização no Canvas, HUD, telas e efeitos visuais
 ```
@@ -87,6 +90,35 @@ Por utilizar apenas tecnologias nativas da Web (sem dependências externas ou *b
    cd softwar
    ```
 3. Abra o arquivo `index.html` diretamente no seu navegador (ou utilize a extensão **Live Server** no VS Code).
+
+---
+
+## 🌐 Ranking online
+
+O jogo sempre salva o placar **localmente** (`localStorage`). Opcionalmente, ele também envia o placar para um ranking online gratuito no [Supabase](https://supabase.com). Enquanto as chaves não forem preenchidas, ou se não houver internet, a tela Ranking mostra **"RANKING ONLINE INDISPONÍVEL"** e usa o ranking local. O jogo nunca trava esperando a rede: cada chamada desiste após 4 segundos.
+
+### Passo a passo
+
+1. **Crie o projeto:** entre em [supabase.com](https://supabase.com), faça login e clique em **New project** (o plano *Free* basta). Escolha um nome, uma senha para o banco e a região mais próxima. Espere o projeto ficar pronto.
+2. **Rode o SQL:** no menu lateral, abra **SQL Editor** → **New query**, cole todo o conteúdo do arquivo [`supabase-setup.sql`](supabase-setup.sql) e clique em **Run**. Isso cria a tabela `scores`, as regras de validação e as permissões.
+3. **Copie a URL e a chave:** vá em **Project Settings** → **API** (ou **API Keys**) e copie:
+   * a **Project URL** (algo como `https://abcdefgh.supabase.co`);
+   * a chave **anon** / **publishable** (pública).
+4. **Cole no jogo:** abra [`js/online-config.js`](js/online-config.js) e troque os placeholders:
+   ```js
+   const SUPABASE_URL = "https://abcdefgh.supabase.co";
+   const SUPABASE_ANON_KEY = "cole-a-chave-anon-aqui";
+   ```
+5. **Teste:** abra o jogo, escolha seu nick no menu (botão **NICK**) e termine uma partida; o placar é salvo sozinho. A tela de fim deve mostrar "placar enviado ao ranking online", e a tela **Ranking** do menu, o TOP 10 online com a sua linha destacada. Os placares também aparecem no **Table Editor** do Supabase, tabela `scores`.
+
+> ⚠️ **Nunca** use a chave `service_role` (ou `secret`). Ela ignora todas as regras do banco e daria a qualquer jogador o poder de apagar o ranking. O jogo recusa essa chave se ela for colada por engano. A chave *anon* foi feita para ficar pública.
+
+### O que as regras garantem (e o que não garantem)
+
+* RLS ligado: com a chave pública só é possível **inserir** e **ler** placares. Não existe permissão para alterar nem apagar.
+* Nome com 1 a 12 caracteres (`A-Z`, `0-9`, espaço, `_` e `-`), e pontuação entre **0 e 5.000**. O máximo possível no jogo é 2.300; a conta está comentada no SQL. Se mudar metas, pontos ou tempo no `config.js`, ajuste o limite.
+* **Isso não impede trapaça total.** A chave é pública, então qualquer pessoa pode enviar um placar falso dentro do limite sem jogar. As regras barram valores absurdos, mas validar partidas de verdade exigiria um servidor próprio, o que está fora do escopo deste jogo. Placares falsos podem ser apagados manualmente no Table Editor.
+* Jogadores com o mesmo apelido aparecem em linhas separadas: cada envio é uma linha nova no banco.
 
 ---
 

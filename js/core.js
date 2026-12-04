@@ -1,12 +1,50 @@
 // --- 1. GANCHOS PARA A PESSOA 2 (ÁUDIO E EFEITOS VISUAIS) ---
 const GAME_EVENTS = {
-  onShoot: () => {},
-  onBugHit: (x, y, combo) => {},
-  onItemCollect: (x, y, type, combo) => {},
-  onPlayerDamage: () => {},
-  onPhaseWin: () => {},
-  onGameOver: () => {},
-  onVictory: () => {}
+  onShoot: () => {
+    SFX.shoot();
+  },
+  onBugHit: (x, y, combo) => {
+    SFX.bugHit(combo);
+    spawnFloatingText(x + 14, y + 10, `+${CONFIG.SCORE.BUG_KILL}`, CONFIG.COLORS.AMBER);
+    if (combo >= 2) spawnFloatingText(x + 14, y + 28, `COMBO x${combo}`, CONFIG.COLORS.TERMINAL_GREEN, 11);
+  },
+  onItemCollect: (x, y, type, combo) => {
+    SFX.itemCollect(type, combo);
+    if (type === "COFFEE") {
+      spawnFloatingText(x + 12, y + 6, `+${CONFIG.SCORE.COFFEE}`, CONFIG.COLORS.AMBER, 18);
+    } else {
+      spawnFloatingText(x + 12, y + 6, "FIREWALL!", CONFIG.COLORS.TERMINAL_GREEN, 14);
+    }
+  },
+  onPlayerDamage: () => {
+    SFX.playerDamage();
+    // Chamado antes do escudo ser consumido: se havia escudo, o dano foi bloqueado
+    const blocked = bit.hasShield;
+    triggerScreenShake(blocked ? CONFIG.COLORS.TERMINAL_GREEN : CONFIG.COLORS.BUG_RED);
+    spawnFloatingText(
+      bit.x + bit.size / 2, bit.y - 4,
+      blocked ? "BLOQUEADO!" : "-1 VIDA",
+      blocked ? CONFIG.COLORS.TERMINAL_GREEN : CONFIG.COLORS.BUG_RED, 14
+    );
+  },
+  onPhaseWin: () => {
+    Music.stop();
+    SFX.phaseWin();
+  },
+  onGameOver: () => {
+    Music.stop();
+    SFX.gameOver();
+  },
+  onVictory: () => {
+    Music.stop();
+    SFX.victory();
+  },
+  onPhaseStart: (phase) => {
+    Music.start(phase);
+  },
+  onScoreEntry: (finalScore) => {
+    saveRunScore(finalScore);
+  }
 };
 
 // --- 2. ESTADO DO JOGO ---
@@ -50,9 +88,15 @@ function getRanking() {
   }
 }
 
+// Limpeza do nome usada pelo ranking e pela tela NICKNAME (vazio vira "BIT")
+function cleanPlayerName(rawName) {
+  return (rawName || "BIT").trim().slice(0, 12).toUpperCase() || "BIT";
+}
+
 function saveScoreToRanking(rawName, finalScore) {
   if (scoreSaved) return;
-  const cleanName = (rawName || "BIT").trim().slice(0, 12).toUpperCase() || "BIT";
+  if (!(finalScore > 0)) return; // partida zerada não entra no ranking
+  const cleanName = cleanPlayerName(rawName);
   const ranking = getRanking();
 
   ranking.push({
@@ -96,6 +140,7 @@ function setupPhase(phaseNumber) {
   currentPhase = phaseNumber;
   const phaseCfg = CONFIG.PHASES[currentPhase];
 
+  combo = 0;
   bugsKilledInPhase = 0;
   phaseTimer = phaseCfg.time;
   speedMultiplier = 1.0;
@@ -119,9 +164,13 @@ function setupPhase(phaseNumber) {
       { x: 480, y: 340, w: 180, h: 120 }
     );
   }
+
+  GAME_EVENTS.onPhaseStart(currentPhase);
 }
 
+// Só um desfecho por frame: o primeiro que mudar o estado vale.
 function damageBit() {
+  if (gameState !== "JOGANDO") return;
   if (bit.invulnTimer > 0) return;
 
   combo = 0;
@@ -144,6 +193,7 @@ function damageBit() {
 }
 
 function completePhase() {
+  if (gameState !== "JOGANDO") return;
   lastLifeBonus = bit.lives * CONFIG.SCORE.LIFE_BONUS;
   score += lastLifeBonus;
 
@@ -159,16 +209,21 @@ function completePhase() {
 
 function promptSaveScore() {
   if (scoreSaved) return;
-  setTimeout(() => {
-    const nickname = prompt("Digite seu apelido para o Ranking (até 12 letras):", "BIT");
-    if (nickname !== null) {
-      saveScoreToRanking(nickname, score);
-    }
-  }, 150);
+  GAME_EVENTS.onScoreEntry(score);
 }
+
+// Teclas de jogo que, sem preventDefault, rolariam a página durante a partida
+const GAME_KEYS = new Set([
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space",
+  "KeyW", "KeyA", "KeyS", "KeyD"
+]);
 
 // Controles de fluxo de tela (Esc para pausar, Enter para confirmar)
 window.addEventListener("keydown", (e) => {
+  if ((gameState === "JOGANDO" || gameState === "PAUSADO") && GAME_KEYS.has(e.code)) {
+    e.preventDefault();
+  }
+
   if (e.code === "Escape") {
     if (gameState === "JOGANDO") {
       gameState = "PAUSADO";
@@ -178,7 +233,13 @@ window.addEventListener("keydown", (e) => {
   }
 
   if (e.code === "Enter") {
-    if (gameState === "MENU" || gameState === "GAME_OVER" || gameState === "VITORIA") {
+    if (gameState === "MENU") {
+      // Só o menu principal inicia a partida (pelo fluxo do nick, em renderer.js);
+      // nas sub-telas (COMO JOGAR, RANKING, VOLUME) ENTER só volta ao menu principal.
+      // A tela NICKNAME trata o próprio ENTER antes deste handler.
+      if (uiScreen === "MAIN") startFromMenu();
+      else uiScreen = "MAIN";
+    } else if (gameState === "GAME_OVER" || gameState === "VITORIA") {
       startNewGame();
     } else if (gameState === "FIM_FASE") {
       setupPhase(currentPhase + 1);
@@ -237,15 +298,31 @@ function updateShooting(dt) {
   }
 }
 
-function updateBullets(dt) {
-  for (const bullet of bullets) {
-    bullet.x += bullet.vx * dt;
-    bullet.y += bullet.vy * dt;
-  }
+// Subpasso máximo da bala: bem menor que o bug (28 px), para ela não atravessá-lo
+const BULLET_MAX_STEP = 8;
 
-  bullets = bullets.filter(
-    (b) => b.x >= 0 && b.x <= CONFIG.CANVAS_WIDTH && b.y >= 0 && b.y <= CONFIG.CANVAS_HEIGHT
-  );
+function updateBullets(dt) {
+  // Divide o movimento em subpassos de até BULLET_MAX_STEP px e testa acertos em cada um
+  let maxDist = 0;
+  for (const bullet of bullets) {
+    maxDist = Math.max(maxDist, Math.hypot(bullet.vx, bullet.vy) * dt);
+  }
+  const steps = Math.max(1, Math.ceil(maxDist / BULLET_MAX_STEP));
+  const subDt = dt / steps;
+
+  for (let s = 0; s < steps && bullets.length > 0; s++) {
+    for (const bullet of bullets) {
+      bullet.x += bullet.vx * subDt;
+      bullet.y += bullet.vy * subDt;
+    }
+
+    bullets = bullets.filter(
+      (b) => b.x >= 0 && b.x <= CONFIG.CANVAS_WIDTH && b.y >= 0 && b.y <= CONFIG.CANVAS_HEIGHT
+    );
+
+    checkBulletHits();
+    if (gameState !== "JOGANDO") return;
+  }
 }
 
 function updateBugs(dt) {
@@ -279,6 +356,7 @@ function updateBugs(dt) {
       bugs.splice(i, 1);
       speedMultiplier += 0.05;
       damageBit();
+      if (gameState !== "JOGANDO") return;
     }
   }
 }
@@ -306,10 +384,9 @@ function updateItems(dt) {
   }
 }
 
-function checkCollisions() {
-  const bitBox = getHitbox(bit.x, bit.y, bit.size, CONFIG.BIT.HITBOX_SCALE);
-
-  // 1. Tiros vs. Bugs (100% da caixa visual do bug para acerto preciso)
+// Tiros vs. Bugs (100% da caixa visual do bug para acerto preciso).
+// Chamado a cada subpasso das balas e de novo em checkCollisions (depois que os bugs andam).
+function checkBulletHits() {
   for (let bIdx = bullets.length - 1; bIdx >= 0; bIdx--) {
     const bullet = bullets[bIdx];
     const bulletBox = {
@@ -333,12 +410,20 @@ function checkCollisions() {
 
         if (bugsKilledInPhase >= CONFIG.PHASES[currentPhase].goal) {
           completePhase();
-          return;
+          if (gameState !== "JOGANDO") return;
         }
         break;
       }
     }
   }
+}
+
+function checkCollisions() {
+  const bitBox = getHitbox(bit.x, bit.y, bit.size, CONFIG.BIT.HITBOX_SCALE);
+
+  // 1. Tiros vs. Bugs
+  checkBulletHits();
+  if (gameState !== "JOGANDO") return;
 
   // 2. Bit vs. Bugs (hitbox justa de 80%)
   for (let eIdx = bugs.length - 1; eIdx >= 0; eIdx--) {
@@ -348,6 +433,7 @@ function checkCollisions() {
     if (isColliding(bitBox, bugBox)) {
       bugs.splice(eIdx, 1);
       damageBit();
+      if (gameState !== "JOGANDO") return;
     }
   }
 
@@ -379,21 +465,24 @@ function update(dt) {
     return;
   }
 
-  updateBit(dt);
-  updateShooting(dt);
-  updateBullets(dt);
-  updateBugs(dt);
-  updateItems(dt);
-  checkCollisions();
+  // Cada etapa só roda se a anterior não encerrou a fase/partida
+  const steps = [updateBit, updateShooting, updateBullets, updateBugs, updateItems, checkCollisions];
+  for (const step of steps) {
+    step(dt);
+    if (gameState !== "JOGANDO") return;
+  }
 }
 
 // --- 6. GAME LOOP ---
 let lastTime = 0;
+const MAX_DT = 0.05; // 50 ms: um travamento vira, no máximo, 1 quadro de 20 fps
 
 function gameLoop(timestamp) {
   if (!lastTime) lastTime = timestamp;
-  const dt = (timestamp - lastTime) / 1000;
+  let dt = (timestamp - lastTime) / 1000;
   lastTime = timestamp;
+  if (!Number.isFinite(dt)) dt = 0;
+  dt = Math.min(Math.max(dt, 0), MAX_DT);
 
   if (gameState === "JOGANDO") {
     update(dt);
@@ -402,5 +491,29 @@ function gameLoop(timestamp) {
   draw();
   requestAnimationFrame(gameLoop);
 }
+
+// Pausa automática ao trocar de aba ou perder o foco. Ao voltar, o jogo fica em
+// PAUSADO (o jogador retoma com ESC/CONTINUAR) e lastTime é zerado para o
+// primeiro quadro não receber o tempo todo em que a aba ficou fora.
+function autoPause() {
+  if (gameState === "JOGANDO") gameState = "PAUSADO";
+  lastTime = 0;
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) autoPause();
+  else lastTime = 0;
+});
+
+window.addEventListener("blur", () => {
+  autoPause();
+  // As teclas/botão soltos fora da janela não geram keyup/mouseup: limpa para o Bit não "andar sozinho"
+  for (const code of Object.keys(input.keys)) input.keys[code] = false;
+  input.mouse.isDown = false;
+});
+
+window.addEventListener("focus", () => {
+  lastTime = 0;
+});
 
 requestAnimationFrame(gameLoop);
